@@ -574,6 +574,32 @@ function recordResult(slide, firstTry){
 /* QA checklist 2026-10-05: "inactivity nudges are activated after 7 seconds" - one value for every idle nudge in the
    lesson (the card's nudge_timeout_ms, per phase, says the same) */
 const IDLE_MS = 7000;
+/* QA bug sheet 2026-12-01 (BUG_01 / 02 / 04 / 05 - the inactivity ladder agreed with the SME and the lead): no action for 7s ->
+   the visual only (the hand / the pulse, with ONE nudge chime); 14s -> the step's line; 21s -> the line again with the visual;
+   then the line with the visual every 7s. Any action (arm) starts it again from 0 - a speaker replay too. A line never starts
+   over another voice (it waits for a quiet moment), and it never becomes the page's line: the speaker replays the page's own
+   last line, never a reminder (BUG_02 / 07). o: { live: ()=> bool, visual: n => void, line: ()=> clip src | null,
+   onLine: src => void (as its line starts) } */
+function idleLadder(C, o){
+  let t = 0, n = 0, on = true, tok = -1;
+  const live = ()=> on && C.alive() && (!o.live || o.live());
+  const fire = ()=>{ if(!live()) return;
+    if(isPlaying){ t = setTimeout(fire, 400); return; }
+    n++; t = setTimeout(fire, IDLE_MS);
+    if(n !== 2 && o.visual){ try{ o.visual(n); }catch(e){ console.error(e); } }
+    const src = n >= 2 && o.line ? o.line() : null;
+    if(src){ play(src, ()=>{}); tok = _playTok; if(o.onLine){ try{ o.onLine(src); }catch(e){ console.error(e); } } } };
+  const L = {
+    arm(){ clearTimeout(t); n = 0; if(on) t = setTimeout(fire, IDLE_MS); },
+    /* a tap during the reminder cuts it short (only the reminder - never another line) */
+    hush(){ if(tok === _playTok && isPlaying){ tok = -1; stopAudio(); } },
+    stop(){ on = false; clearTimeout(t); L.hush(); } };
+  (C.idles = C.idles || []).push(L);
+  return L;
+}
+const idleSrc = id => "assets/voiceover/" + id + "." + AUDIO_EXT;
+/* one nudge: the hand on el with one chime (the chime alone when the hand cannot be placed there) */
+function nudgeOnce(el){ stopNudge(); if(!el || !placeNudge(el)) sfxNudge(); }
 function startNudge(slide, target){
   clearTimeout(state.nudgeTimer);
   if(!target) return;
@@ -980,7 +1006,7 @@ const PVK = (function(){
   /* the lateral buzz of the FLN kit (recipes 11/20): +-9px decaying, .4s, on `translate` */
   /* the decks' idle cue ("if idle, pulsate again"): the pulse restarts from its start, with the nudge chime - no hand
      (user 2026-10-15: match the decks; their hand nudges are only the answer counter's and the ghost drags) */
-  function repulse(el){ if(!el) return; el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); try{ sfxNudge(); }catch(e){} }
+  function repulse(el, quiet){ if(!el) return; el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); if(!quiet){ try{ sfxNudge(); }catch(e){} } }
   function shake(el, amp){ if(!el || reduce()) return; const a = amp || 9;
     el.animate([{ translate: "0 0" }, { translate: -a + "px 0" }, { translate: a + "px 0" }, { translate: -a * .67 + "px 0" },
                 { translate: a * .67 + "px 0" }, { translate: "0 0" }], { duration: 400, easing: "ease-in-out" }); }
@@ -1525,14 +1551,18 @@ Object.assign(PVK, (function(){
         moveTo(y){ box.style.top = px(y); },
         ready(){ busy = false; arm(); },
         lock(){ layer3 = true; els.forEach(x =>{ if(x !== right){ x.classList.add("faded", "locked"); x.disabled = true; } });
-          right.classList.add("hint-on"); K.softGlow(right); } };   // highlighted + the others faded (the decks' WA3) - no hand
+          right.classList.add("hint-on"); K.softGlow(right); idle.stop(); idlePulse(false);
+          /* (QA 2026-12-01 BUG_03 / 06: after the reveal no more reminders - the hand stays on the right card, every page) */
+          setTimeout(()=>{ if(C.alive() && !over) placeNudge(right); }, 300); } };   // highlighted + the others faded (the decks' WA3)
       /* user 2026-11-17: "where we have to choose from options, add a pulse (as the next button's) on the options in case of
          inactivity" - after the idle time the cards still in play pulse with the आगे button's pulse until one is tapped */
       const idlePulse = on => els.forEach(x => x.classList.toggle("idle-pulse", !!on && !x.classList.contains("locked") && !x.classList.contains("pv-gone")));
-      const arm = ()=>{ clearTimeout(idleT); idleT = setTimeout(()=>{
-        if(!C.alive() || busy || over) return;
-        idlePulse(true);
-        busy = true; C.say(cfg.reask || "ask").then(()=>{ busy = false; arm(); }, ()=>{}); }, IDLE_MS); };
+      /* (QA 2026-12-01) the ladder: 7s the cards pulse (one chime), 14s the question, 21s on both - the question is a reminder,
+         not the page's line: the speaker still replays the page's last line (after a hint, that hint) */
+      const idle = idleLadder(C, { live: ()=> !busy && !over && !layer3,
+        visual: ()=>{ idlePulse(true); sfxNudge(); },
+        line: ()=> audioFor(slide, cfg.reask || "ask") });
+      const arm = ()=> idle.arm();
       async function onWrong(o){
         wrong++; busy = true; clearTimeout(idleT);
         try{ XAPI.send("question_answered", { slide_id: slide.id, type: slide.type, phase: slide.phase }, { is_correct: false, attempt: wrong, score: 0 }); }catch(e){}
@@ -1545,7 +1575,7 @@ Object.assign(PVK, (function(){
         if(C.alive() && !over){ busy = false; setSwMood("point"); arm(); }
       }
       async function onRight(o){
-        over = true; state.locked = true; busy = true; stopNudge(); clearTimeout(idleT);
+        over = true; state.locked = true; busy = true; stopNudge(); clearTimeout(idleT); idle.stop();
         o.classList.remove("hint-on"); o.classList.add("correct");
         els.forEach(x =>{ if(x !== o) x.classList.add("pv-gone"); });   // the other two go completely as the right one goes up (review 2026-10-14)
         try{ XAPI.send("question_answered", { slide_id: slide.id, type: slide.type, phase: slide.phase }, { is_correct: true, attempt: wrong + 1, score: wrong === 0 ? 1 : 0 }); }catch(e){}
@@ -1625,7 +1655,7 @@ Object.assign(PVK, (function(){
       (C.waits = C.waits || []).push({ live: ()=> started && !over, busy: ()=> busy });
       let place = "o", started = false, stepping = false; const vals = { t: null, o: null };
       const cellOf = p => T._slots[p], digitFor = p => p === "o" ? digits[N - 1] : digits[N - 2];
-      const hush = ()=>{ if(reasking){ reasking = false; stopAudio(); } };   // a tap during the idle reminder cuts it short and counts
+      const hush = ()=> idle.hush();   // a tap during the idle reminder cuts it short and counts
       const P = { ans, pad,
         hide(on){ if(!T) ans.classList.toggle("pv-hide", on !== false); pad.classList.toggle("pv-hide", on !== false || !open); },
         guideKeys(){ guide = 0; Object.values(keys).forEach(b => b.classList.add("locked")); if(SPLIT) lightSplit(); else { openPad(); lightKey(); } } };
@@ -1660,11 +1690,14 @@ Object.assign(PVK, (function(){
         slot.innerHTML = typed.map(d => '<span class="pv-ch">' + d + '</span>').join("") + (full ? "" : '<span class="pv-caret">|</span>');
         slot.classList.toggle("on", open && !full); if(ok) okState(); };
       render();                                                    // the cursor shows from the start
-      const arm = ()=>{ clearTimeout(idleT); idleT = setTimeout(function tick(){ if(!C.alive() || busy || over) return;
-        const q = voQuietLeft(); if(q > 30){ idleT = setTimeout(tick, q); return; }   // (7s of quiet after the last line - a speaker replay included: never cut, never straight after it - Capacity BUG_05)
-        if(SPLIT){ if(guide != null){ lightSplit(true); arm(); return; } if(!open && started) placeNudge(cellOf(place)); }
-        else if(!open) placeNudge(ans); else if(guide != null){ lightKey(); arm(); return; } else if(typed.length >= N) K.repulse(ok);   // the answer counter's hand (the decks); the hand on the keys: no idle line
-        reasking = true; C.say(cfg.reask || "prompt").then(()=>{ if(reasking){ reasking = false; arm(); } }, ()=>{}); }, IDLE_MS); };   // (never locks the pad)
+      /* (QA 2026-12-01) the ladder: 7s the hand / the pulse (one chime), 14s the question, 21s on both. The keys being guided
+         (the 3rd help): their light only, no line. The question is a reminder, not the page's line (the speaker replays that) */
+      const idle = idleLadder(C, { live: ()=> !busy && !over,
+        visual: ()=>{
+          if(SPLIT){ if(guide != null) lightSplit(true); else if(!open && started) nudgeOnce(cellOf(place)); }
+          else if(!open) nudgeOnce(ans); else if(guide != null) lightKey(); else if(typed.length >= N) K.repulse(ok); },
+        line: ()=> guide != null ? null : audioFor(slide, cfg.reask || "prompt") });
+      const arm = ()=> idle.arm();
       const openPad = ()=>{ if(open || over) return; open = true; stopNudge(); pad.classList.remove("pv-hide"); pop(pad); ans.classList.add("open"); render(); arm(); };
       if(!SPLIT){ ans.onclick = ()=>{ if(!C.alive() || busy) return; hush(); openPad(); }; P.open = openPad; }
       else {
@@ -1818,12 +1851,16 @@ Object.assign(PVK, (function(){
       (C.waits = C.waits || []).push({ live: ()=> !fin, busy: ()=> false });
       const cnt = k => T.list(k).length;
       const next = ()=> cnt("t") < want.t ? "t" : (cnt("o") < want.o ? "o" : null);
-      const vo = idleVo(C, ()=>{ const k = fin ? null : next(); return k ? "vo_idle_build_" + k : null; });
+      /* (QA 2026-12-01) the ladder: 7s the + to press pulses with the hand on it, 14s "… बनाइए।", 21s on both */
+      const idle = idleLadder(C, { live: ()=> !fin && !!next(),
+        visual: ()=>{ const k = next(); if(k){ K.repulse(S[k], true); nudgeOnce(S[k].dot || S[k].plus); } },
+        line: ()=>{ const k = fin ? null : next(); return k ? idleSrc("vo_idle_build_" + k) : null; } });
+      const vo = { arm(){}, stop(){ idle.stop(); } };
       const sync = ()=>{ const nx = next();
         ["t", "o"].forEach(k =>{ const g = S[k], full = cnt(k) >= want[k]; g.plus.classList.toggle("off", full); g.classList.toggle("pv-done", full);
           g.classList.toggle("pulse", k === nx); }); };
       const handOn = ()=>{ if(!C.alive() || fin) return; const k = next(); if(k) placeNudge(S[k].dot || S[k].plus); };
-      const arm = ()=>{ clearTimeout(idleT); idleT = setTimeout(()=>{ if(!C.alive() || fin) return; const k = next(); if(k){ K.repulse(S[k]); handOn(); } arm(); }, IDLE_MS); };
+      const arm = ()=> idle.arm();
       const check = ()=>{ if(next() || fin) return; fin = true; clearTimeout(idleT); stopNudge(); vo.stop();
         ["t", "o"].forEach(k =>{ S[k].plus.onclick = null; S[k].classList.remove("pulse"); });
         setTimeout(res, 450); };
@@ -1886,7 +1923,12 @@ Object.assign(PVK, (function(){
       const gone = k => T.list(k).filter(b => b._removed).length;
       const all = ()=> [...T.rods, ...T.cubes];
       const ok = ()=> gone("t") === need.t && gone("o") === need.o;
-      const vo = idleVo(C, ()=> (fin || busy) ? null : "vo_idle_rm_" + (cfg.only || (gone("o") < need.o ? "o" : "t")));
+      /* (QA 2026-12-01 BUG_04 / 05) the ladder: 7s the blocks to take pulse with the hand on one (one chime - it was a chime per
+         block, every 3s on T2 / T4), 14s "… हटाइए।", 21s on both */
+      const idle = idleLadder(C, { live: ()=> !fin && !busy,
+        visual: ()=>{ const b = nextBlock(); if(b){ (guided[b._kind] ? left(T, b._kind).filter(x => x._allowed) : left(T, b._kind)).forEach(x => K.repulse(x, true)); nudgeOnce(b); } },
+        line: ()=> (fin || busy) ? null : idleSrc("vo_idle_rm_" + (cfg.only || (gone("o") < need.o ? "o" : "t"))) });
+      const vo = { arm(){}, stop(){ idle.stop(); } };
       const tappable = b =>{
         if(fin || busy || b._removed) return false;
         if(cfg.only && b._kind !== cfg.only) return false;
@@ -1907,9 +1949,7 @@ Object.assign(PVK, (function(){
       const pulseNext = ()=>{ const b = nextBlock(); if(!b) return;
         (guided[b._kind] ? left(T, b._kind).filter(x => x._allowed) : left(T, b._kind)).forEach(x => x.classList.add("pulse")); return b; };
       const unpulse = ()=> all().forEach(b => b.classList.remove("pulse"));
-      const arm = ()=>{ clearTimeout(idleT); idleT = setTimeout(()=>{ if(!C.alive() || fin || busy) return;
-        const b = nextBlock(); if(b){ (guided[b._kind] ? left(T, b._kind).filter(x => x._allowed) : left(T, b._kind)).forEach(x => K.repulse(x)); placeNudge(b); }
-        arm(); }, cfg.idle || IDLE_MS); };
+      const arm = ()=> idle.arm();
       const done = ()=>{ fin = true; clearTimeout(idleT); clearTimeout(settleT); stopNudge(); unpulse(); sync(); vo.stop();
         all().forEach(b =>{ b.onclick = null; b.classList.remove("pv-dim", "pv-allowed"); });
         GameBus.emit("pv_remove_done", { slide_id: C.slide.id, wrongs }); res(wrongs); };
@@ -2070,10 +2110,14 @@ Object.assign(PVK, (function(){
       const rods = left(T, "t"); let idleT = 0, fin = false, gh = null;
       (C.waits = C.waits || []).push({ live: ()=> !fin, busy: ()=> false });   // [QA BUG_09] waiting for the child: the speaker may replay
       /* cfg.ghostAt (s): the reminder "अब 1 दहाई को इकाई में लाइए।" brings the ghost ten on its "1 दहाई" (SME review 2026-11-19, G1-G3) */
-      const vo = idleVo(C, ()=> fin ? null : "vo_idle_open",
-                        cfg.ghostAt != null ? ()=> setTimeout(()=>{ if(!fin && C.alive() && !gh){ const g = gh = ghostTen(C, T); g.done.then(()=>{ if(gh === g) gh = null; }); } }, cfg.ghostAt * 1000) : null);
-      const arm = ()=>{ clearTimeout(idleT); idleT = setTimeout(()=>{ if(!C.alive() || fin) return;
-        rods.forEach(r => K.repulse(r)); placeNudge(rods[rods.length - 1]); arm(); }, cfg.idle || IDLE_MS); };   // (the hand on inactivity on every page - user 2026-11-18)
+      /* (QA 2026-12-01) the ladder: 7s the rods pulse with the hand on one (one chime), 14s "अब 1 दहाई को इकाई में लाइए।" (the
+         ghost ten on its "1 दहाई" - cfg.ghostAt), 21s on both */
+      const idle = idleLadder(C, { live: ()=> !fin,
+        visual: ()=>{ rods.forEach(r => K.repulse(r, true)); nudgeOnce(rods[rods.length - 1]); },
+        line: ()=> fin ? null : idleSrc("vo_idle_open"),
+        onLine: cfg.ghostAt != null ? ()=> setTimeout(()=>{ if(!fin && C.alive() && !gh){ const g = gh = ghostTen(C, T); g.done.then(()=>{ if(gh === g) gh = null; }); } }, cfg.ghostAt * 1000) : null });
+      const vo = { arm(){}, stop(){ idle.stop(); } };
+      const arm = ()=> idle.arm();
       rods.forEach(r =>{ r.classList.add("pv-tap", "pulse");
         r.onclick = async ()=>{ if(fin || !C.alive()) return; fin = true; clearTimeout(idleT); vo.stop(); stopNudge(); PVSFX.tap(); if(gh) gh.stop();
           rods.forEach(x =>{ x.onclick = null; x.classList.remove("pv-tap", "pulse"); });
@@ -2136,7 +2180,7 @@ function pvEqLights(E, c, fillsQ){
   if(c.x != null) cues.push([c.x, ()=> lit(-1)]);
   return { cues: cues.filter(x => x[0] != null), off: ()=> lit(-1) };
 }
-function pvReplay(C){ state.replayAudio = ()=>{ if(!isPlaying && C.cur && C.alive()) C.say(C.cur).catch(()=>{}); };
+function pvReplay(C){ state.replayAudio = ()=>{ if(!isPlaying && C.cur && C.alive()){ (C.idles || []).forEach(l => l.arm()); C.say(C.cur).catch(()=>{}); } };   // (QA 2026-12-01 BUG_02: a replay restarts the reminders)
   if(C.seq === undefined) C.seq = true;   // (user 2026-11-18: the page is "talking" from its first frame - its speaker never blinks blue before its first line)
   /* [QA BUG_09 / 04 / 07, as HI02H11_L02_S02] the speaker of the page: it takes a tap only when the page is WAITING FOR THE CHILD
      (a build / take-away / cards / keypad step that is not itself talking) or its flow has ended - never while the page
@@ -2576,7 +2620,7 @@ const PVModules = {
             sayCorrect: EQS.correct ? ()=> K.eqSyncAt(C, E, "correct", EQS.correct, EQS) : null,
             after: ()=> C.has("eq") ? (EQS.eq ? K.eqSyncAt(C, E, "eq", EQS.eq) : K.eqSync(C, E, "eq")) : null,
             ladder: async (n, M)=>{ if(n === 1) await recount(); else if(n === 2) await sayH2();
-              else { await digitsUnder(dy => M.moveTo(ansY + dy)); M.lock(); if(d.reveal_hand) setTimeout(()=>{ if(C.alive()) placeNudge(M.right); }, 300); await C.say("reveal"); } } });
+              else { await digitsUnder(dy => M.moveTo(ansY + dy)); M.lock(); await C.say("reveal"); } } });
           return;
         }
         await K.numpad(C, { answer: diff, x: L.cx, y: ansY, reask: "ask", target: E.q, padAt: PAD.padAt, cols: 3, split: true,

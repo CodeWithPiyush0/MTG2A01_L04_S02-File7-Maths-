@@ -308,3 +308,12 @@ Verified: live and pulsing → speaker tapped: grey disc, a tap on it does nothi
 | G2 | "«पहले 53 बनाइए।» pe 5 aur दहाई dono highlight ho rahe hain - remove" | ✅ | that line lights nothing now (no digit, no column) |
 
 - Cache version `?v=20261120a`; VO manifest regenerated (the `vo_t3_sub` text).
+
+## QA bug sheet fixes (as File6's, 2026-12-01) — the inactivity ladder, the reveal, the speaker
+| Bug (File6's sheet) | Status | How it is built |
+|---|---|---|
+| BUG_01 / 04 / 05 - irregular reminders, a chime all the time | ✅ | One inactivity ladder for every step (`idleLadder`), as agreed with the SME and the lead: 7s no action → the visual only (the hand / the pulse); 14s → the step's line; 21s → the line with the visual; then both every 7s; any action starts it again. One nudge chime per reminder (it was one per pulsing block, every 3s on T4). The + build, the take-away, opening a ten («अब 1 दहाई को इकाई में लाइए।» - the ghost ten still comes on its words), the cards and the keypad |
+| BUG_02 - a speaker tap sometimes gave the reminder | ✅ | The chime (7s) and the line (14s) are apart; a speaker tap replays the page's own line and starts the reminders again from 0 |
+| BUG_03 / 06 - the question kept coming after the reveal; no hand | ✅ | The reveal stops the reminders for good and puts the hand on the right card on every card page (G1 - G3, P3, P4); the speaker replays «सही संख्या … है» |
+| BUG_07 - the speaker played an old line | ✅ | A reminder is no longer the page's line: the speaker replays the page's own last line (the question, a hint, the reveal) |
+Verified in the browser (every sound, the hand and the pulses logged): T4 build - hand 7s, line 14s, both from 21s, one chime each; G1 opening a ten - the same, the ghost ten with the line; G1, P3 cards - pulse / question / both, after the reveal 25s of silence with the hand on the right card and the speaker → the reveal line; P1 keypad - 7s / 14s / 21s; T4 speaker tapped just after the chime → its own line, the visual 7s later; P3 after a hint and a reminder, the speaker → the hint; 0 console errors. Cache version `?v=20261201a`.
